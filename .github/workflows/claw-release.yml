@@ -41,10 +41,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Build on ubuntu-22.04 (GLIBC 2.35), NOT 24.04 (GLIBC 2.39): the
+        # claw-workspace runtime base is ubuntu:22.04, so a binary linked against
+        # 2.38/2.39 fails there with `GLIBC_2.39 not found`. Building on the
+        # oldest target glibc keeps the binary forward-compatible.
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
     env:
       # The runtime container is the isolation boundary and the modded codex
