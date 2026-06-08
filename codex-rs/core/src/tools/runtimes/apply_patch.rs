@@ -256,6 +256,8 @@ async fn run_apply_patch_via_claw_executor(
         ToolError::Rejected(format!("claw-executor: {e}"))
     };
 
+    // apply_patch paths are absolute (resolved against cwd == the bind workdir);
+    // the executor accepts absolute paths that resolve inside its workdir.
     let mut summary = String::new();
     for (path, change) in req.action.changes() {
         let path_str = path.to_string_lossy().into_owned();
