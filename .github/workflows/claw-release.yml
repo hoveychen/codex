@@ -1,0 +1,158 @@
+# claw-release — builds the modded codex binary (claw/remote-executor: shell +
+# apply_patch route to a claw-executor when CLAW_EXECUTOR_URL is set) for the two
+# Linux glibc targets the claw-workspace runtime base consumes, and uploads them
+# to a GitHub release.
+#
+# Why a separate workflow (not upstream rust-release.yml): upstream only fires on
+# `rust-v*.*.*` tags with a Cargo.toml-version match, builds 6 targets, and is
+# wired to OpenAI-only signing secrets (cosign / Apple notarization / sigstore) —
+# none of which the fork has. This one builds JUST x86_64 + aarch64 linux-gnu, no
+# signing, on native runners (no QEMU), and packages exactly the artifact the
+# runtime base expects:
+#
+#   docker/Dockerfile.runtime-base (claw-workspace) does:
+#     curl .../codex-<arch>-unknown-linux-gnu.tar.gz | tar -xz
+#     mv codex-<arch>-unknown-linux-gnu codex
+#
+#   so each tarball is `codex-<target>.tar.gz` containing a binary named
+#   `codex-<target>`.
+name: claw-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create/update (release is pointed at this branch).'
+        type: string
+        required: true
+        default: claw-pattern2-v0.1
+  push:
+    tags:
+      - 'claw-pattern2-v*'
+
+concurrency:
+  group: claw-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      # The runtime container is the isolation boundary and the modded codex
+      # routes tools to the executor, so we don't ship/compile the vendored
+      # bubblewrap (matches how the verified arm64 artifact was built; also cuts
+      # build time + deps). Stock-mode codex would normally use it, but the claw
+      # runtime never does.
+      CODEX_SKIP_VENDORED_BWRAP: '1'
+      # codex-rs [profile.release] pins `lto = "fat"` + `codegen-units = 1`,
+      # which OOM-kills the linker on the huge codex binary (signal:9) even on
+      # CI runners. Upstream rust-release.yml overrides it to thin LTO for the
+      # same reason; do the same here so the release build actually links.
+      CARGO_PROFILE_RELEASE_LTO: thin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev
+
+      - name: Install Rust toolchain (1.93.0)
+        uses: dtolnay/rust-toolchain@a0b273b48ed29de4470960879e8381ff45632f26 # 1.93.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: codex-rs
+          key: claw-release-${{ matrix.target }}
+
+      - name: Cargo build (release, codex bin only)
+        working-directory: codex-rs
+        shell: bash
+        run: cargo build --target ${{ matrix.target }} --release --bin codex
+
+      - name: Package codex-<target>.tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          dist="dist"
+          mkdir -p "$dist"
+          # Binary must be named codex-<target> INSIDE the tarball (Dockerfile.runtime-base
+          # does `mv codex-<target> codex`).
+          cp "codex-rs/target/${target}/release/codex" "$dist/codex-${target}"
+          chmod 0755 "$dist/codex-${target}"
+          tar -C "$dist" -czf "$dist/codex-${target}.tar.gz" "codex-${target}"
+          ls -l "$dist"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-${{ matrix.target }}
+          path: dist/codex-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${{ inputs.tag }}"
+          fi
+          [ -n "$tag" ] || { echo "empty tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List downloaded assets
+        shell: bash
+        run: find artifacts -type f -name '*.tar.gz' -print
+
+      - name: Create or update release + upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag='${{ steps.tag.outputs.tag }}'
+          # Create the release pinned to this ref if it doesn't exist yet; for a
+          # tag push the tag already exists, for workflow_dispatch we point the
+          # release at the current branch so the tag is created from it.
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              --target "${GITHUB_SHA}" \
+              --title "$tag" \
+              --notes "claw modded codex (claw/remote-executor): shell + apply_patch route to claw-executor when CLAW_EXECUTOR_URL is set. Linux glibc binaries for the claw-workspace runtime base."
+          fi
+          # --clobber so re-runs replace the linux-gnu assets in place.
+          gh release upload "$tag" artifacts/*.tar.gz --clobber
+          echo "Uploaded:" && gh release view "$tag" --json assets --jq '.assets[].name'
