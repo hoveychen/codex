@@ -141,3 +141,102 @@ impl ClawExecutorClient {
         Ok(())
     }
 }
+
+/// Per-session client slot held in `SessionServices`. Lazily connects+binds on
+/// first use and caches the connection so the executor's persistent bash shell
+/// (cwd / exported vars across calls) survives. On a transport error the slot is
+/// reset so the next call reconnects.
+pub type ClawExecutorSlot = tokio::sync::Mutex<Option<ClawExecutorClient>>;
+
+/// Forward one tool call through the session's executor slot, connecting+binding
+/// on first use. `workdir`/`session_id` are used only on the first connect.
+pub async fn forward(
+    slot: &ClawExecutorSlot,
+    url: &str,
+    session_id: &str,
+    workdir: &str,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<Response, ClawExecError> {
+    let mut guard = slot.lock().await;
+    if guard.is_none() {
+        *guard = Some(
+            ClawExecutorClient::connect(url, session_id, workdir, BTreeMap::new()).await?,
+        );
+    }
+    match guard.as_mut().expect("client present").call(tool, args).await {
+        Ok(resp) => Ok(resp),
+        Err(err) => {
+            *guard = None; // drop the (possibly dead) client; reconnect next call
+            Err(err)
+        }
+    }
+}
+
+/// Build the executor `bash` command string from codex's argv. codex usually
+/// passes `[shell, -lc|-c, script, …]`; pass the script through directly so it
+/// runs in the executor's persistent bash. Otherwise shell-quote the argv into a
+/// single command.
+pub fn bash_command_from_argv(argv: &[String]) -> String {
+    if argv.len() >= 3 {
+        let prog = std::path::Path::new(&argv[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(argv[0].as_str());
+        let is_shell = matches!(prog, "bash" | "sh" | "zsh");
+        let is_c = matches!(argv[1].as_str(), "-c" | "-lc" | "-ic" | "-lic");
+        if is_shell && is_c {
+            return argv[2].clone();
+        }
+    }
+    argv.iter()
+        .map(|a| shell_single_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Map an executor [`Response`] into codex's `ExecToolCallOutput`. The executor
+/// merges stdout+stderr into `content`; we surface it as stdout + aggregated.
+pub fn response_to_exec_output(
+    resp: Response,
+) -> codex_protocol::exec_output::ExecToolCallOutput {
+    use codex_protocol::exec_output::ExecToolCallOutput;
+    use codex_protocol::exec_output::StreamOutput;
+    let mut out = ExecToolCallOutput::default();
+    out.exit_code = resp.exit_code;
+    out.stdout = StreamOutput::new(resp.content.clone());
+    out.aggregated_output = StreamOutput::new(resp.content);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bash_command_passes_through_dash_lc_script() {
+        let argv = vec!["bash".into(), "-lc".into(), "echo hi && ls".into()];
+        assert_eq!(bash_command_from_argv(&argv), "echo hi && ls");
+    }
+
+    #[test]
+    fn bash_command_passes_through_absolute_shell() {
+        let argv = vec!["/bin/bash".into(), "-c".into(), "pwd".into()];
+        assert_eq!(bash_command_from_argv(&argv), "pwd");
+    }
+
+    #[test]
+    fn bash_command_quotes_plain_argv() {
+        let argv = vec!["ls".into(), "-la".into(), "a b".into()];
+        assert_eq!(bash_command_from_argv(&argv), "'ls' '-la' 'a b'");
+    }
+
+    #[test]
+    fn shell_single_quote_escapes_quotes() {
+        assert_eq!(shell_single_quote("a'b"), r"'a'\''b'");
+    }
+}

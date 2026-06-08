@@ -220,6 +220,13 @@ impl ToolRuntime<ShellRequest, ExecToolCallOutput> for ShellRuntime {
         attempt: &SandboxAttempt<'_>,
         ctx: &ToolCtx,
     ) -> Result<ExecToolCallOutput, ToolError> {
+        // claw-workspace Pattern-2: when CLAW_EXECUTOR_URL is set, forward the
+        // command to the remote executor ("the hands") instead of running it
+        // locally under the sandbox. Data + execution stay executor-side.
+        if let Some(url) = crate::claw_executor::ClawExecutorClient::url_from_env() {
+            return run_via_claw_executor(req, ctx, &url).await;
+        }
+
         let session_shell = ctx.session.user_shell();
         let command = maybe_wrap_shell_lc_with_snapshot(
             &req.command,
@@ -262,4 +269,42 @@ impl ToolRuntime<ShellRequest, ExecToolCallOutput> for ShellRuntime {
             .map_err(ToolError::Codex)?;
         Ok(out)
     }
+}
+
+/// claw-workspace Pattern-2: forward a shell command to the remote executor's
+/// `bash` tool (with per-call cwd/env) instead of running it locally under the
+/// sandbox. The codex brain holds the LLM/auth; the executor holds the data and
+/// runs the command. See `crate::claw_executor` and `CLAW-REMOTE-EXECUTOR.md`.
+async fn run_via_claw_executor(
+    req: &ShellRequest,
+    ctx: &ToolCtx,
+    url: &str,
+) -> Result<ExecToolCallOutput, ToolError> {
+    let command = crate::claw_executor::bash_command_from_argv(&req.command);
+    let mut args = serde_json::Map::new();
+    args.insert("command".to_string(), serde_json::Value::String(command));
+    if let Some(t) = req.timeout_ms {
+        args.insert("timeout_ms".to_string(), serde_json::Value::from(t));
+    }
+    args.insert(
+        "cwd".to_string(),
+        serde_json::Value::String(req.cwd.to_string_lossy().into_owned()),
+    );
+    if !req.env.is_empty() {
+        if let Ok(env) = serde_json::to_value(&req.env) {
+            args.insert("env".to_string(), env);
+        }
+    }
+    let workdir = ctx.turn.cwd.as_path().to_string_lossy().into_owned();
+    let resp = crate::claw_executor::forward(
+        &ctx.session.services.claw_executor,
+        url,
+        &ctx.turn.sub_id,
+        &workdir,
+        "bash",
+        serde_json::Value::Object(args),
+    )
+    .await
+    .map_err(|e| ToolError::Rejected(format!("claw-executor: {e}")))?;
+    Ok(crate::claw_executor::response_to_exec_output(resp))
 }

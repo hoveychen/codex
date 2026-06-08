@@ -58,4 +58,8 @@ pub(crate) struct SessionServices {
     pub(crate) model_client: ModelClient,
     pub(crate) code_mode_service: CodeModeService,
     pub(crate) environment: Arc<Environment>,
+    /// Lazily-connected claw-workspace Pattern-2 executor client ("the hands").
+    /// `None` until the first forwarded tool call; only used when
+    /// `CLAW_EXECUTOR_URL` is set. See `crate::claw_executor`.
+    pub(crate) claw_executor: crate::claw_executor::ClawExecutorSlot,
 }

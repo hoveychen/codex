@@ -211,6 +211,13 @@ impl ToolRuntime<ApplyPatchRequest, ExecToolCallOutput> for ApplyPatchRuntime {
         attempt: &SandboxAttempt<'_>,
         ctx: &ToolCtx,
     ) -> Result<ExecToolCallOutput, ToolError> {
+        // claw-workspace Pattern-2: when CLAW_EXECUTOR_URL is set, apply the
+        // (already-resolved) file changes via the remote executor's
+        // write/bash-rm tools instead of re-invoking codex as a sandboxed
+        // `--codex-run-as-apply-patch` subprocess. Files land executor-side.
+        if let Some(url) = crate::claw_executor::ClawExecutorClient::url_from_env() {
+            return run_apply_patch_via_claw_executor(req, ctx, &url).await;
+        }
         #[cfg(target_os = "windows")]
         let command = Self::build_sandbox_command(req, &ctx.turn.config.codex_home)?;
         #[cfg(not(target_os = "windows"))]
@@ -227,6 +234,118 @@ impl ToolRuntime<ApplyPatchRequest, ExecToolCallOutput> for ApplyPatchRuntime {
             .map_err(ToolError::Codex)?;
         Ok(out)
     }
+}
+
+/// claw-workspace Pattern-2: apply the resolved file changes through the remote
+/// executor. `ApplyPatchFileChange::Update` already carries `new_content`, so no
+/// diff application is needed here — Add/Update become executor `write`, Delete
+/// becomes `bash rm`, and a renamed Update also removes the old path. On the
+/// first executor-reported error the failing output is returned (non-zero exit),
+/// matching local apply_patch failure semantics.
+async fn run_apply_patch_via_claw_executor(
+    req: &ApplyPatchRequest,
+    ctx: &ToolCtx,
+    url: &str,
+) -> Result<ExecToolCallOutput, ToolError> {
+    use codex_apply_patch::ApplyPatchFileChange;
+
+    let workdir = ctx.turn.cwd.as_path().to_string_lossy().into_owned();
+    let slot = &ctx.session.services.claw_executor;
+    let sub_id = ctx.turn.sub_id.as_str();
+    let map_err = |e: crate::claw_executor::ClawExecError| {
+        ToolError::Rejected(format!("claw-executor: {e}"))
+    };
+
+    let mut summary = String::new();
+    for (path, change) in req.action.changes() {
+        let path_str = path.to_string_lossy().into_owned();
+        match change {
+            ApplyPatchFileChange::Add { content } => {
+                let resp = crate::claw_executor::forward(
+                    slot,
+                    url,
+                    sub_id,
+                    &workdir,
+                    "write",
+                    serde_json::json!({ "file_path": path_str, "content": content }),
+                )
+                .await
+                .map_err(map_err)?;
+                if resp.is_error {
+                    return Ok(crate::claw_executor::response_to_exec_output(resp));
+                }
+                summary.push_str(&format!("A {path_str}\n"));
+            }
+            ApplyPatchFileChange::Delete { .. } => {
+                let resp = claw_rm(slot, url, sub_id, &workdir, &path_str)
+                    .await
+                    .map_err(map_err)?;
+                if resp.is_error {
+                    return Ok(crate::claw_executor::response_to_exec_output(resp));
+                }
+                summary.push_str(&format!("D {path_str}\n"));
+            }
+            ApplyPatchFileChange::Update {
+                new_content,
+                move_path,
+                ..
+            } => {
+                let dest = move_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path_str.clone());
+                let resp = crate::claw_executor::forward(
+                    slot,
+                    url,
+                    sub_id,
+                    &workdir,
+                    "write",
+                    serde_json::json!({ "file_path": dest, "content": new_content }),
+                )
+                .await
+                .map_err(map_err)?;
+                if resp.is_error {
+                    return Ok(crate::claw_executor::response_to_exec_output(resp));
+                }
+                if dest != path_str {
+                    let resp = claw_rm(slot, url, sub_id, &workdir, &path_str)
+                        .await
+                        .map_err(map_err)?;
+                    if resp.is_error {
+                        return Ok(crate::claw_executor::response_to_exec_output(resp));
+                    }
+                }
+                summary.push_str(&format!("M {path_str}\n"));
+            }
+        }
+    }
+
+    Ok(crate::claw_executor::response_to_exec_output(
+        crate::claw_executor::Response {
+            content: summary,
+            ..Default::default()
+        },
+    ))
+}
+
+/// Remove a path via the executor's `bash` tool (no native delete op).
+async fn claw_rm(
+    slot: &crate::claw_executor::ClawExecutorSlot,
+    url: &str,
+    session_id: &str,
+    workdir: &str,
+    path: &str,
+) -> Result<crate::claw_executor::Response, crate::claw_executor::ClawExecError> {
+    let cmd = format!("rm -f -- '{}'", path.replace('\'', r"'\''"));
+    crate::claw_executor::forward(
+        slot,
+        url,
+        session_id,
+        workdir,
+        "bash",
+        serde_json::json!({ "command": cmd }),
+    )
+    .await
 }
 
 #[cfg(test)]

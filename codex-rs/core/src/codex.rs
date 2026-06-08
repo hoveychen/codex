@@ -1930,6 +1930,7 @@ impl Session {
                 config.js_repl_node_path.clone(),
             ),
             environment: environment_manager.current().await?,
+            claw_executor: Default::default(),
         };
         services
             .model_client
