@@ -148,12 +148,13 @@ jobs:
         run: |
           set -euo pipefail
           tag='${{ steps.tag.outputs.tag }}'
-          # Create the release pinned to this ref if it doesn't exist yet; for a
-          # tag push the tag already exists, for workflow_dispatch we point the
-          # release at the current branch so the tag is created from it.
+          # Create the release if it doesn't exist yet. We DON'T pass --target:
+          # this workflow is driven by a `claw-pattern2-v*` tag push, so the git
+          # tag already exists at the right commit — and `gh release create` 422s
+          # ("target_commitish is invalid") if you pass --target for an existing
+          # tag. Omitting it makes gh use the existing tag as-is.
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
-              --target "${GITHUB_SHA}" \
               --title "$tag" \
               --notes "claw modded codex (claw/remote-executor): shell + apply_patch route to claw-executor when CLAW_EXECUTOR_URL is set. Linux glibc binaries for the claw-workspace runtime base."
           fi
