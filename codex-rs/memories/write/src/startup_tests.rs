@@ -59,6 +59,37 @@ use tokio::time::Duration;
 use tokio::time::Instant;
 
 #[tokio::test]
+async fn native_service_blocks_local_startup_before_seeding() -> anyhow::Result<()> {
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let memory_root = home.path().join("memories");
+    let test = test_codex()
+        .with_home(home)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MemoryTool)
+                .expect("enable memory tools");
+            config
+                .features
+                .enable(Feature::Sqlite)
+                .expect("enable state db");
+            config.memories.generate_memories = true;
+            config.memories.native_service = Some(codex_config::types::NativeMemoryServiceConfig {
+                endpoint: "http://127.0.0.1:1/native/v2/".into(),
+                bearer_token_env_var: "UNUSED_NATIVE_STARTUP_TOKEN".into(),
+                store_id: "unavailable".into(),
+            });
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    trigger_memories_startup(&test).await;
+    shutdown_test_codex(&test).await?;
+    assert!(!memory_root.exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn memories_startup_creates_memory_root() -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);

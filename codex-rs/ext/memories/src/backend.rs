@@ -6,9 +6,8 @@ use std::future::Future;
 /// Storage interface behind the memories tools.
 ///
 /// Implementations should return paths relative to the memory store and enforce
-/// their own storage-specific access rules. The local implementation uses the
-/// filesystem today; a later implementation can satisfy the same contract from a
-/// remote backend.
+/// their own storage-specific access rules. A native service selection must fail
+/// closed; a failed service request must never be retried against local storage.
 pub trait MemoriesBackend: Clone + Send + Sync + 'static {
     fn add_ad_hoc_note(
         &self,
@@ -31,24 +30,25 @@ pub trait MemoriesBackend: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<SearchMemoriesResponse, MemoriesBackendError>> + Send;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AddAdHocMemoryNoteRequest {
+    pub call_id: String,
     pub filename: String,
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct AddAdHocMemoryNoteResponse {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListMemoriesRequest {
     pub path: Option<String>,
     pub cursor: Option<String>,
     pub max_results: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ListMemoriesResponse {
     pub path: Option<String>,
@@ -57,15 +57,16 @@ pub struct ListMemoriesResponse {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadMemoryRequest {
     pub path: String,
     pub line_offset: usize,
     pub max_lines: Option<usize>,
+    #[serde(skip)]
     pub max_tokens: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ReadMemoryResponse {
     pub path: String,
@@ -74,7 +75,7 @@ pub struct ReadMemoryResponse {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SearchMemoriesRequest {
     pub queries: Vec<String>,
     pub match_mode: SearchMatchMode,
@@ -86,7 +87,7 @@ pub struct SearchMemoriesRequest {
     pub max_results: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SearchMemoriesResponse {
     pub queries: Vec<String>,
@@ -108,21 +109,21 @@ pub enum SearchMatchMode {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MemoryEntry {
     pub path: String,
     pub entry_type: MemoryEntryType,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryEntryType {
     File,
     Directory,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MemorySearchMatch {
     pub path: String,
@@ -134,6 +135,8 @@ pub struct MemorySearchMatch {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MemoriesBackendError {
+    #[error("native memory service: {0}")]
+    NativeService(String),
     #[error("filename '{filename}' {reason}")]
     InvalidFilename { filename: String, reason: String },
     #[error("ad-hoc note must not be empty")]

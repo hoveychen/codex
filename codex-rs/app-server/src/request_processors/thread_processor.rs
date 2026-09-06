@@ -1848,6 +1848,9 @@ impl ThreadRequestProcessor {
     }
 
     async fn memory_reset_response_inner(&self) -> Result<MemoryResetResponse, JSONRPCErrorError> {
+        if self.config.memories.native_service.is_some() {
+            return Err(invalid_request("native memory reset is not available"));
+        }
         let state_db = self
             .state_db
             .clone()

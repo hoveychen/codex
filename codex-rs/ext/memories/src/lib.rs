@@ -2,6 +2,7 @@ mod backend;
 mod extension;
 mod local;
 mod metrics;
+mod native;
 mod prompts;
 mod schema;
 mod tools;

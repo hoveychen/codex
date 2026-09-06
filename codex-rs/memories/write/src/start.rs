@@ -30,6 +30,11 @@ pub fn start_memories_startup_task(
     parent_permission_profile: PermissionProfile,
     source: &SessionSource,
 ) {
+    // Native jobs are not implemented yet: block before directory creation,
+    // extension seeding, pruning, or SQLite job mutation.
+    if config.memories.native_service.is_some() {
+        return;
+    }
     if config.ephemeral
         || !config.features.enabled(Feature::MemoryTool)
         || source.is_non_root_agent()
