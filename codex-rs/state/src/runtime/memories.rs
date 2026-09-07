@@ -1735,6 +1735,7 @@ mod tests {
     use super::test_support::unique_temp_dir;
     use crate::model::Phase2JobClaimOutcome;
     use crate::model::Stage1JobClaimOutcome;
+    use crate::model::Stage1StartupCandidateParams;
     use crate::model::Stage1StartupClaimParams;
     use chrono::Duration;
     use chrono::Utc;
@@ -2124,6 +2125,71 @@ mod tests {
 
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].thread.id, eligible_idle_thread_id);
+
+        let _ = tokio::fs::remove_dir_all(codex_home).await;
+    }
+
+    #[tokio::test]
+    async fn list_stage1_candidates_for_startup_does_not_write_memory_state() {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(codex_home.clone(), "test-provider".to_string())
+            .await
+            .expect("initialize runtime");
+        let now = Utc::now();
+        let current_thread_id =
+            ThreadId::from_string(&Uuid::new_v4().to_string()).expect("current thread id");
+        let candidate_thread_id =
+            ThreadId::from_string(&Uuid::new_v4().to_string()).expect("candidate thread id");
+        let mut current =
+            test_thread_metadata(&codex_home, current_thread_id, codex_home.join("current"));
+        current.created_at = now;
+        current.updated_at = now;
+        runtime
+            .upsert_thread(&current)
+            .await
+            .expect("upsert current");
+        let candidate_at = now - Duration::hours(13);
+        let mut candidate = test_thread_metadata(
+            &codex_home,
+            candidate_thread_id,
+            codex_home.join("candidate"),
+        );
+        candidate.created_at = candidate_at;
+        candidate.updated_at = candidate_at;
+        runtime
+            .upsert_thread(&candidate)
+            .await
+            .expect("upsert candidate");
+        let allowed_sources = vec!["cli".to_string()];
+
+        let candidates = runtime
+            .memories()
+            .list_stage1_candidates_for_startup(
+                current_thread_id,
+                Stage1StartupCandidateParams {
+                    scan_limit: 10,
+                    max_age_days: 30,
+                    min_rollout_idle_hours: 12,
+                    allowed_sources: allowed_sources.as_slice(),
+                },
+            )
+            .await
+            .expect("list candidates");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, candidate_thread_id);
+        let jobs = sqlx::query("SELECT COUNT(*) AS count FROM jobs")
+            .fetch_one(memory_pool(&runtime))
+            .await
+            .expect("count jobs")
+            .try_get::<i64, _>("count")
+            .expect("job count");
+        let outputs = sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs")
+            .fetch_one(memory_pool(&runtime))
+            .await
+            .expect("count outputs")
+            .try_get::<i64, _>("count")
+            .expect("output count");
+        assert_eq!((jobs, outputs), (0, 0));
 
         let _ = tokio::fs::remove_dir_all(codex_home).await;
     }

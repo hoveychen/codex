@@ -216,3 +216,7 @@ fn decode_text(encoded: &str) -> anyhow::Result<String> {
         .context("invalid native resource encoding")?;
     String::from_utf8(bytes).context("native memory resource is not UTF-8")
 }
+
+#[cfg(test)]
+#[path = "native_phase2_tests.rs"]
+mod tests;

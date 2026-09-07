@@ -116,13 +116,18 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
         finalized_facts.and_then(|facts| facts.memory_citation.as_ref())
     {
         record_stage1_output_usage_for_memory_citation(
+            turn_context.config.memories.native_service.as_ref(),
             sess.services.state_db.as_ref(),
             memory_citation,
         )
         .await
     } else {
-        record_stage1_output_usage_and_detect_memory_citation(sess.services.state_db.as_ref(), item)
-            .await
+        record_stage1_output_usage_and_detect_memory_citation(
+            turn_context.config.memories.native_service.as_ref(),
+            sess.services.state_db.as_ref(),
+            item,
+        )
+        .await
     };
     if has_memory_citation {
         sess.record_memory_citation_for_turn(&turn_context.sub_id)
@@ -159,6 +164,7 @@ pub(crate) async fn mark_thread_memory_mode_polluted_if_external_context(
 }
 
 async fn record_stage1_output_usage_and_detect_memory_citation(
+    native_service: Option<&codex_config::types::NativeMemoryServiceConfig>,
     state_db_ctx: Option<&state_db::StateDbHandle>,
     item: &ResponseItem,
 ) -> bool {
@@ -170,10 +176,12 @@ async fn record_stage1_output_usage_and_detect_memory_citation(
     let Some(memory_citation) = parse_memory_citation(citations) else {
         return false;
     };
-    record_stage1_output_usage_for_memory_citation(state_db_ctx, &memory_citation).await
+    record_stage1_output_usage_for_memory_citation(native_service, state_db_ctx, &memory_citation)
+        .await
 }
 
 async fn record_stage1_output_usage_for_memory_citation(
+    native_service: Option<&codex_config::types::NativeMemoryServiceConfig>,
     state_db_ctx: Option<&state_db::StateDbHandle>,
     memory_citation: &MemoryCitation,
 ) -> bool {
@@ -182,7 +190,9 @@ async fn record_stage1_output_usage_for_memory_citation(
         return true;
     }
 
-    if let Some(db) = state_db_ctx {
+    if let Some(native_service) = native_service {
+        let _ = crate::native_memory_usage::record(native_service, &thread_ids).await;
+    } else if let Some(db) = state_db_ctx {
         let _ = db.memories().record_stage1_output_usage(&thread_ids).await;
     }
     true

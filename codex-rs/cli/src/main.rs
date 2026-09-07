@@ -2418,6 +2418,9 @@ async fn run_debug_clear_memories_command(
         .await?;
 
     let memories_path = config.sqlite_config().memories_db_path();
+    if let Some(native_service) = config.memories.native_service.as_ref() {
+        codex_memories_write::clear_native_memory(native_service).await?;
+    }
     let cleared_memories_db =
         StateRuntime::clear_memory_data_in_sqlite_home(config.sqlite_config()).await?;
 

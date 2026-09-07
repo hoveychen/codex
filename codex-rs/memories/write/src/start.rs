@@ -66,6 +66,15 @@ pub fn start_memories_startup_task(
                 warn!("native memories startup handshake failed closed: {err}");
                 return;
             }
+            let retention_limit =
+                u32::try_from(crate::stage_one::PRUNE_BATCH_SIZE).unwrap_or(u32::MAX);
+            if let Err(err) = client
+                .retain(config.memories.max_unused_days, retention_limit)
+                .await
+            {
+                warn!("native memories retention failed closed: {err}");
+                return;
+            }
             Some(client)
         } else {
             let root = memory_root(&config.codex_home);

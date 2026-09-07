@@ -18,6 +18,73 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 const TOKEN: &str = "native-test-credential-01234567890123456789";
+const BACKGROUND_TOKEN: &str = "native-background-credential-01234567890123";
+
+#[tokio::test]
+async fn native_memory_reset_commits_service_before_clearing_local_projection() -> Result<()> {
+    let native = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/native/v2/handshake"))
+        .and(header(
+            "Authorization",
+            format!("Bearer {BACKGROUND_TOKEN}"),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "protocol": 2,
+            "store_id": "test-store",
+            "capabilities": ["native_memory_jobs", "native_memory_consolidation"]
+        })))
+        .expect(1)
+        .mount(&native)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/native/v2/memory.clear"))
+        .and(header(
+            "Authorization",
+            format!("Bearer {BACKGROUND_TOKEN}"),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "committed"
+        })))
+        .expect(1)
+        .mount(&native)
+        .await;
+
+    let home = TempDir::new()?;
+    let memory_root = home.path().join("memories");
+    std::fs::create_dir(&memory_root)?;
+    std::fs::write(memory_root.join("memory_summary.md"), "LOCAL_SENTINEL")?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+[memories.native_service]
+endpoint = "{native}/native/v2/"
+bearer_token_env_var = "NATIVE_TEST_TOKEN"
+background_bearer_token_env_var = "NATIVE_BACKGROUND_TOKEN"
+store_id = "test-store"
+"#,
+            native = native.uri()
+        ),
+    )?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_env_overrides(&[
+            ("NATIVE_TEST_TOKEN", Some(TOKEN)),
+            ("NATIVE_BACKGROUND_TOKEN", Some(BACKGROUND_TOKEN)),
+        ])
+        .build()
+        .await?;
+    app.initialize().await?;
+    let reset = app.send_raw_request("memory/reset", None).await?;
+    app.read_stream_until_response_message(RequestId::Integer(reset))
+        .await?;
+    assert!(
+        std::fs::read_dir(memory_root)?.next().is_none(),
+        "native reset left a local projection"
+    );
+    Ok(())
+}
 
 // Exercise public RPC, native tool dispatch, and model-visible summary/output.
 // The local sentinel must never be read or overwritten, including after failure.
@@ -129,6 +196,7 @@ generate_memories = true
 [memories.native_service]
 endpoint = "{native}/native/v2/"
 bearer_token_env_var = "NATIVE_TEST_TOKEN"
+background_bearer_token_env_var = "NATIVE_BACKGROUND_TOKEN"
 store_id = "test-store"
 "#,
             model = model.uri(),
@@ -137,7 +205,10 @@ store_id = "test-store"
     )?;
     let mut app = TestAppServer::builder()
         .with_codex_home(home.path())
-        .with_env_overrides(&[("NATIVE_TEST_TOKEN", Some(TOKEN))])
+        .with_env_overrides(&[
+            ("NATIVE_TEST_TOKEN", Some(TOKEN)),
+            ("NATIVE_BACKGROUND_TOKEN", Some(TOKEN)),
+        ])
         .build()
         .await?;
     app.initialize().await?;
@@ -206,7 +277,11 @@ store_id = "test-store"
         error
             .error
             .message
-            .contains("native memory reset is not available")
+            .contains("failed to clear native memory state")
+    );
+    assert_eq!(
+        std::fs::read_to_string(memory_root.join("memory_summary.md"))?,
+        "LOCAL_SENTINEL"
     );
     let requests = inference.requests();
     assert_eq!(requests.len(), 4);

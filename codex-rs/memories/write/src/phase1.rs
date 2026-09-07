@@ -229,8 +229,12 @@ async fn claim_startup_jobs(
                 break;
             }
             let job_id = thread.id.to_string();
-            let input_version = thread.updated_at.timestamp_millis().to_string();
-            let job = match client.enqueue_stage1(&job_id, &input_version).await {
+            let input_watermark = thread.updated_at.timestamp_millis();
+            let input_version = input_watermark.to_string();
+            let job = match client
+                .enqueue_stage1(&job_id, &input_version, input_watermark)
+                .await
+            {
                 Ok(job) => job,
                 Err(err) => {
                     warn!("native memory stage-1 enqueue failed closed: {err}");

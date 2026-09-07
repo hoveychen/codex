@@ -1848,8 +1848,30 @@ impl ThreadRequestProcessor {
     }
 
     async fn memory_reset_response_inner(&self) -> Result<MemoryResetResponse, JSONRPCErrorError> {
-        if self.config.memories.native_service.is_some() {
-            return Err(invalid_request("native memory reset is not available"));
+        if let Some(native_service) = self.config.memories.native_service.as_ref() {
+            codex_memories_write::clear_native_memory(native_service)
+                .await
+                .map_err(|err| {
+                    internal_error(format!("failed to clear native memory state: {err}"))
+                })?;
+            if let Some(state_db) = self.state_db.as_ref() {
+                state_db
+                    .memories()
+                    .clear_memory_data()
+                    .await
+                    .map_err(|err| {
+                        internal_error(format!("failed to clear derived memory rows: {err}"))
+                    })?;
+            }
+            clear_memory_roots_contents(&self.config.codex_home)
+                .await
+                .map_err(|err| {
+                    internal_error(format!(
+                        "failed to clear derived memory directories under {}: {err}",
+                        self.config.codex_home.display()
+                    ))
+                })?;
+            return Ok(MemoryResetResponse {});
         }
         let state_db = self
             .state_db

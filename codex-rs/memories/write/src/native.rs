@@ -37,6 +37,8 @@ pub(crate) struct NativeJob {
     #[serde(default)]
     pub(crate) input_version: String,
     #[serde(default)]
+    pub(crate) input_watermark: i64,
+    #[serde(default)]
     pub(crate) lease_token: String,
     #[serde(default)]
     pub(crate) transaction_id: String,
@@ -84,7 +86,7 @@ impl NativeMemoryClient {
         Self::new(config, token)
     }
 
-    fn new(config: &NativeMemoryServiceConfig, token: String) -> anyhow::Result<Self> {
+    pub(crate) fn new(config: &NativeMemoryServiceConfig, token: String) -> anyhow::Result<Self> {
         let endpoint = Url::parse(&config.endpoint).context("invalid native memory endpoint")?;
         if endpoint.scheme() != "http"
             || endpoint.host_str() != Some("127.0.0.1")
@@ -131,6 +133,7 @@ impl NativeMemoryClient {
         &self,
         job_id: &str,
         input_fingerprint: &str,
+        input_watermark: i64,
     ) -> anyhow::Result<NativeJob> {
         let receipt = self
             .receipt(
@@ -139,6 +142,7 @@ impl NativeMemoryClient {
                     "request_id": request_id("enqueue"),
                     "job_id": job_id,
                     "input_version": input_fingerprint,
+                    "input_watermark": input_watermark,
                 }),
             )
             .await?;
@@ -262,6 +266,28 @@ impl NativeMemoryClient {
         .await
     }
 
+    pub(crate) async fn retain(&self, max_unused_days: i64, limit: u32) -> anyhow::Result<()> {
+        self.receipt(
+            "memory.retention",
+            &serde_json::json!({
+                "request_id": request_id("retention"),
+                "max_unused_days": max_unused_days,
+                "limit": limit,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn clear(&self) -> anyhow::Result<()> {
+        self.receipt(
+            "memory.clear",
+            &serde_json::json!({"request_id": request_id("clear")}),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn resource(
         &self,
         domain: &str,
@@ -330,6 +356,12 @@ impl NativeMemoryClient {
             .context("native memory request rejected")?;
         parse_response(response).await
     }
+}
+
+pub async fn clear_native_memory(config: &NativeMemoryServiceConfig) -> anyhow::Result<()> {
+    let client = NativeMemoryClient::from_config(config)?;
+    client.check_capabilities().await?;
+    client.clear().await
 }
 
 async fn parse_response<T: DeserializeOwned>(mut response: reqwest::Response) -> anyhow::Result<T> {

@@ -100,12 +100,41 @@ async fn claim_sends_job_and_requires_exactly_one_committed_receipt() {
             revision: 2,
             status: "leased".into(),
             input_version: String::new(),
+            input_watermark: 0,
             lease_token: "lease".into(),
             transaction_id: String::new(),
             memory_generation: 4,
             selected_revisions: BTreeMap::new(),
         }
     );
+}
+
+#[tokio::test]
+async fn maintenance_requests_are_background_transactions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/native/v2/memory.retention"))
+        .and(body_partial_json(
+            json!({"max_unused_days": 30, "limit": 100}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "committed"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/native/v2/memory.clear"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "committed"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(&server);
+    client.retain(30, 100).await.expect("retain stage1");
+    client.clear().await.expect("clear memory");
 }
 
 #[tokio::test]
