@@ -39,7 +39,7 @@ pub(crate) async fn build_memory_tool_developer_instructions(
     };
     let memory_summary = memory_summary.trim();
     let memory_summary = truncate_text(
-        &memory_summary,
+        memory_summary,
         TruncationPolicy::Tokens(MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_SUMMARY_TOKEN_LIMIT),
     );
     if memory_summary.is_empty() {
