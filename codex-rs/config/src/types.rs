@@ -293,6 +293,8 @@ pub struct ToolSuggestConfig {
 pub struct NativeMemoryServiceConfig {
     pub endpoint: String,
     pub bearer_token_env_var: String,
+    #[serde(default)]
+    pub background_bearer_token_env_var: Option<String>,
     pub store_id: String,
 }
 

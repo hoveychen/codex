@@ -3,6 +3,8 @@ use crate::metrics::MEMORY_PHASE_ONE_E2E_MS;
 use crate::metrics::MEMORY_PHASE_ONE_JOBS;
 use crate::metrics::MEMORY_PHASE_ONE_OUTPUT;
 use crate::metrics::MEMORY_PHASE_ONE_TOKEN_USAGE;
+use crate::native::NativeJob;
+use crate::native::NativeMemoryClient;
 use crate::runtime::MemoryStartupContext;
 use crate::runtime::StageOneRequestContext;
 use codex_config::types::MemoriesConfig;
@@ -31,6 +33,19 @@ use tracing::warn;
 struct JobResult {
     outcome: JobOutcome,
     token_usage: Option<TokenUsage>,
+}
+
+struct ClaimedCandidate {
+    thread: codex_state::ThreadMetadata,
+    lease: JobLease,
+}
+
+enum JobLease {
+    Sqlite(String),
+    Native {
+        client: NativeMemoryClient,
+        job: NativeJob,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,11 +84,28 @@ struct StageOneOutput {
 /// 3) run stage-1 extraction jobs in parallel
 /// 4) emit metrics and logs
 pub async fn run(context: Arc<MemoryStartupContext>, config: Arc<Config>) {
+    run_with_backend(context, config, None).await;
+}
+
+pub async fn run_native(
+    context: Arc<MemoryStartupContext>,
+    config: Arc<Config>,
+    client: NativeMemoryClient,
+) {
+    run_with_backend(context, config, Some(client)).await;
+}
+
+async fn run_with_backend(
+    context: Arc<MemoryStartupContext>,
+    config: Arc<Config>,
+    native: Option<NativeMemoryClient>,
+) {
     let stage_one_context = build_request_context(context.as_ref(), config.as_ref()).await;
     let _phase_one_e2e_timer = stage_one_context.start_timer(MEMORY_PHASE_ONE_E2E_MS);
 
     // 1. Claim startup job.
-    let Some(claimed_candidates) = claim_startup_jobs(context.as_ref(), &config.memories).await
+    let Some(claimed_candidates) =
+        claim_startup_jobs(context.as_ref(), &config.memories, native.as_ref()).await
     else {
         return;
     };
@@ -150,7 +182,8 @@ pub fn output_schema() -> Value {
 async fn claim_startup_jobs(
     context: &MemoryStartupContext,
     memories_config: &MemoriesConfig,
-) -> Option<Vec<codex_state::Stage1JobClaim>> {
+    native: Option<&NativeMemoryClient>,
+) -> Option<Vec<ClaimedCandidate>> {
     let Some(state_db) = context.state_db() else {
         // This should not happen.
         warn!("state db unavailable while claiming phase-1 startup jobs; skipping");
@@ -162,22 +195,84 @@ async fn claim_startup_jobs(
         .map(ToString::to_string)
         .collect::<Vec<_>>();
 
+    let params = codex_state::Stage1StartupClaimParams {
+        scan_limit: crate::stage_one::THREAD_SCAN_LIMIT,
+        max_claimed: memories_config.max_rollouts_per_startup,
+        max_age_days: memories_config.max_rollout_age_days,
+        min_rollout_idle_hours: memories_config.min_rollout_idle_hours,
+        allowed_sources: allowed_sources.as_slice(),
+        lease_seconds: crate::stage_one::JOB_LEASE_SECONDS,
+    };
+    if let Some(client) = native {
+        let candidates = match state_db
+            .memories()
+            .list_stage1_candidates_for_startup(
+                context.thread_id(),
+                codex_state::Stage1StartupCandidateParams {
+                    scan_limit: params.scan_limit,
+                    max_age_days: params.max_age_days,
+                    min_rollout_idle_hours: params.min_rollout_idle_hours,
+                    allowed_sources: params.allowed_sources,
+                },
+            )
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(err) => {
+                warn!("state db candidate scan failed during native memories startup: {err}");
+                return None;
+            }
+        };
+        let mut claims = Vec::new();
+        for thread in candidates {
+            if claims.len() >= params.max_claimed {
+                break;
+            }
+            let job_id = thread.id.to_string();
+            let input_version = thread.updated_at.timestamp_millis().to_string();
+            let job = match client.enqueue_stage1(&job_id, &input_version).await {
+                Ok(job) => job,
+                Err(err) => {
+                    warn!("native memory stage-1 enqueue failed closed: {err}");
+                    return None;
+                }
+            };
+            if job.status != "queued" && job.status != "failed" {
+                continue;
+            }
+            let lease_seconds = u32::try_from(params.lease_seconds).unwrap_or(u32::MAX);
+            let job = match client.claim(&job_id, lease_seconds).await {
+                Ok(job) => job,
+                Err(err) => {
+                    warn!("native memory stage-1 claim failed closed: {err}");
+                    return None;
+                }
+            };
+            claims.push(ClaimedCandidate {
+                thread,
+                lease: JobLease::Native {
+                    client: client.clone(),
+                    job,
+                },
+            });
+        }
+        return Some(claims);
+    }
+
     match state_db
         .memories()
-        .claim_stage1_jobs_for_startup(
-            context.thread_id(),
-            codex_state::Stage1StartupClaimParams {
-                scan_limit: crate::stage_one::THREAD_SCAN_LIMIT,
-                max_claimed: memories_config.max_rollouts_per_startup,
-                max_age_days: memories_config.max_rollout_age_days,
-                min_rollout_idle_hours: memories_config.min_rollout_idle_hours,
-                allowed_sources: allowed_sources.as_slice(),
-                lease_seconds: crate::stage_one::JOB_LEASE_SECONDS,
-            },
-        )
+        .claim_stage1_jobs_for_startup(context.thread_id(), params)
         .await
     {
-        Ok(claims) => Some(claims),
+        Ok(claims) => Some(
+            claims
+                .into_iter()
+                .map(|claim| ClaimedCandidate {
+                    thread: claim.thread,
+                    lease: JobLease::Sqlite(claim.ownership_token),
+                })
+                .collect(),
+        ),
         Err(err) => {
             warn!(
                 "memories db claim_stage1_jobs_for_startup failed during memories startup: {err}"
@@ -205,7 +300,7 @@ async fn build_request_context(
 async fn run_jobs(
     context: Arc<MemoryStartupContext>,
     config: Arc<Config>,
-    claimed_candidates: Vec<codex_state::Stage1JobClaim>,
+    claimed_candidates: Vec<ClaimedCandidate>,
     stage_one_context: StageOneRequestContext,
 ) -> Vec<JobResult> {
     futures::stream::iter(claimed_candidates)
@@ -228,7 +323,7 @@ mod job {
     pub(crate) async fn run(
         context: &MemoryStartupContext,
         config: &Config,
-        claim: codex_state::Stage1JobClaim,
+        claim: ClaimedCandidate,
         stage_one_context: &StageOneRequestContext,
     ) -> JobResult {
         let claimed_thread = claim.thread;
@@ -246,7 +341,7 @@ mod job {
                 result::failed(
                     context,
                     claimed_thread.id,
-                    &claim.ownership_token,
+                    &claim.lease,
                     &reason.to_string(),
                 )
                 .await;
@@ -259,8 +354,7 @@ mod job {
 
         if stage_one_output.raw_memory.is_empty() || stage_one_output.rollout_summary.is_empty() {
             return JobResult {
-                outcome: result::no_output(context, claimed_thread.id, &claim.ownership_token)
-                    .await,
+                outcome: result::no_output(context, claimed_thread.id, &claim.lease).await,
                 token_usage,
             };
         }
@@ -269,7 +363,7 @@ mod job {
             outcome: result::success(
                 context,
                 claimed_thread.id,
-                &claim.ownership_token,
+                &claim.lease,
                 claimed_thread.updated_at.timestamp(),
                 &stage_one_output.raw_memory,
                 &stage_one_output.rollout_summary,
@@ -331,28 +425,45 @@ mod job {
         pub(crate) async fn failed(
             context: &MemoryStartupContext,
             thread_id: codex_protocol::ThreadId,
-            ownership_token: &str,
+            lease: &JobLease,
             reason: &str,
         ) {
             tracing::warn!("Phase 1 job failed for thread {thread_id}: {reason}");
-            if let Some(state_db) = context.state_db() {
-                let _ = state_db
-                    .memories()
-                    .mark_stage1_job_failed(
-                        thread_id,
-                        ownership_token,
-                        reason,
-                        crate::stage_one::JOB_RETRY_DELAY_SECONDS,
-                    )
-                    .await;
+            match lease {
+                JobLease::Sqlite(ownership_token) => {
+                    if let Some(state_db) = context.state_db() {
+                        let _ = state_db
+                            .memories()
+                            .mark_stage1_job_failed(
+                                thread_id,
+                                ownership_token,
+                                reason,
+                                crate::stage_one::JOB_RETRY_DELAY_SECONDS,
+                            )
+                            .await;
+                    }
+                }
+                JobLease::Native { client, job } => {
+                    let _ = client.fail(job, reason).await;
+                }
             }
         }
 
         pub(crate) async fn no_output(
             context: &MemoryStartupContext,
             thread_id: codex_protocol::ThreadId,
-            ownership_token: &str,
+            lease: &JobLease,
         ) -> JobOutcome {
+            if let JobLease::Native { client, job } = lease {
+                return if client.commit_stage1(job, "", "").await.is_ok() {
+                    JobOutcome::SucceededNoOutput
+                } else {
+                    JobOutcome::Failed
+                };
+            }
+            let JobLease::Sqlite(ownership_token) = lease else {
+                unreachable!()
+            };
             let Some(state_db) = context.state_db() else {
                 return JobOutcome::Failed;
             };
@@ -372,12 +483,26 @@ mod job {
         pub(crate) async fn success(
             context: &MemoryStartupContext,
             thread_id: codex_protocol::ThreadId,
-            ownership_token: &str,
+            lease: &JobLease,
             source_updated_at: i64,
             raw_memory: &str,
             rollout_summary: &str,
             rollout_slug: Option<&str>,
         ) -> JobOutcome {
+            if let JobLease::Native { client, job } = lease {
+                return if client
+                    .commit_stage1(job, raw_memory, rollout_summary)
+                    .await
+                    .is_ok()
+                {
+                    JobOutcome::SucceededWithOutput
+                } else {
+                    JobOutcome::Failed
+                };
+            }
+            let JobLease::Sqlite(ownership_token) = lease else {
+                unreachable!()
+            };
             let Some(state_db) = context.state_db() else {
                 return JobOutcome::Failed;
             };

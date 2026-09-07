@@ -11,6 +11,7 @@ fn backend(server: &MockServer) -> NativeMemoriesBackend {
         &NativeMemoryServiceConfig {
             endpoint: format!("{}/native/v2/", server.uri()),
             bearer_token_env_var: "unused".into(),
+            background_bearer_token_env_var: None,
             store_id: "store".into(),
         },
         "a".repeat(64),
@@ -162,6 +163,7 @@ fn rejects_external_redirectable_or_credentialed_endpoints() {
                 &NativeMemoryServiceConfig {
                     endpoint: endpoint.into(),
                     bearer_token_env_var: "unused".into(),
+                    background_bearer_token_env_var: None,
                     store_id: "store".into()
                 },
                 "x".repeat(64)

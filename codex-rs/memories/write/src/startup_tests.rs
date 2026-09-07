@@ -78,6 +78,7 @@ async fn native_service_blocks_local_startup_before_seeding() -> anyhow::Result<
             config.memories.native_service = Some(codex_config::types::NativeMemoryServiceConfig {
                 endpoint: "http://127.0.0.1:1/native/v2/".into(),
                 bearer_token_env_var: "UNUSED_NATIVE_STARTUP_TOKEN".into(),
+                background_bearer_token_env_var: None,
                 store_id: "unavailable".into(),
             });
         })

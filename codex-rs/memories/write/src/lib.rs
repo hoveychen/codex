@@ -8,6 +8,8 @@ mod control;
 mod extensions;
 mod guard;
 mod metrics;
+mod native;
+mod native_phase2;
 mod phase1;
 mod phase2;
 mod prompts;

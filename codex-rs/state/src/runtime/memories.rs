@@ -6,6 +6,7 @@ use crate::model::Phase2JobClaimOutcome;
 use crate::model::Stage1JobClaim;
 use crate::model::Stage1JobClaimOutcome;
 use crate::model::Stage1Output;
+use crate::model::Stage1StartupCandidateParams;
 use crate::model::Stage1StartupClaimParams;
 use crate::model::ThreadRow;
 use chrono::DateTime;
@@ -162,12 +163,70 @@ WHERE kind = ? AND job_key = ?
             return Ok(Vec::new());
         }
 
+        let items = self
+            .list_stage1_candidates_for_startup(
+                current_thread_id,
+                Stage1StartupCandidateParams {
+                    scan_limit,
+                    max_age_days,
+                    min_rollout_idle_hours,
+                    allowed_sources,
+                },
+            )
+            .await?;
         let worker_id = current_thread_id;
-        let current_thread_id = worker_id.to_string();
+
+        let mut claimed = Vec::new();
+        for item in items {
+            if claimed.len() >= max_claimed {
+                break;
+            }
+            if !self
+                .stage1_source_needs_update(item.id, item.updated_at.timestamp())
+                .await?
+            {
+                continue;
+            }
+
+            if let Stage1JobClaimOutcome::Claimed { ownership_token } = self
+                .try_claim_stage1_job(
+                    item.id,
+                    worker_id,
+                    item.updated_at.timestamp(),
+                    lease_seconds,
+                    max_claimed,
+                )
+                .await?
+            {
+                claimed.push(Stage1JobClaim {
+                    thread: item,
+                    ownership_token,
+                });
+            }
+        }
+
+        Ok(claimed)
+    }
+
+    /// Returns eligible rollout metadata without mutating memory jobs or outputs.
+    pub async fn list_stage1_candidates_for_startup(
+        &self,
+        current_thread_id: ThreadId,
+        params: Stage1StartupCandidateParams<'_>,
+    ) -> anyhow::Result<Vec<ThreadMetadata>> {
+        let Stage1StartupCandidateParams {
+            scan_limit,
+            max_age_days,
+            min_rollout_idle_hours,
+            allowed_sources,
+        } = params;
+        if scan_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let current_thread_id = current_thread_id.to_string();
         let max_age_cutoff = (Utc::now() - Duration::days(max_age_days.max(0))).timestamp_millis();
         let idle_cutoff =
             (Utc::now() - Duration::hours(min_rollout_idle_hours.max(0))).timestamp_millis();
-
         let mut builder = QueryBuilder::<Sqlite>::new(
             r#"
 SELECT
@@ -251,44 +310,13 @@ FROM threads
         builder.push(" ORDER BY threads.updated_at_ms DESC LIMIT ");
         builder.push_bind(scan_limit_i64);
 
-        let items = builder
+        builder
             .build()
             .fetch_all(self.state_pool.as_ref())
             .await?
             .into_iter()
             .map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut claimed = Vec::new();
-        for item in items {
-            if claimed.len() >= max_claimed {
-                break;
-            }
-            if !self
-                .stage1_source_needs_update(item.id, item.updated_at.timestamp())
-                .await?
-            {
-                continue;
-            }
-
-            if let Stage1JobClaimOutcome::Claimed { ownership_token } = self
-                .try_claim_stage1_job(
-                    item.id,
-                    worker_id,
-                    item.updated_at.timestamp(),
-                    lease_seconds,
-                    max_claimed,
-                )
-                .await?
-            {
-                claimed.push(Stage1JobClaim {
-                    thread: item,
-                    ownership_token,
-                });
-            }
-        }
-
-        Ok(claimed)
+            .collect::<Result<Vec<_>, _>>()
     }
 
     pub(super) async fn delete_thread_memory(&self, thread_id: ThreadId) -> anyhow::Result<()> {

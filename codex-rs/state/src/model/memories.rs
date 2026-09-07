@@ -51,6 +51,15 @@ pub struct Stage1StartupClaimParams<'a> {
     pub lease_seconds: i64,
 }
 
+/// Read-only filters for discovering rollouts eligible for stage-1 extraction.
+#[derive(Debug, Clone, Copy)]
+pub struct Stage1StartupCandidateParams<'a> {
+    pub scan_limit: usize,
+    pub max_age_days: i64,
+    pub min_rollout_idle_hours: i64,
+    pub allowed_sources: &'a [String],
+}
+
 /// Result of trying to claim a phase-2 consolidation job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase2JobClaimOutcome {
