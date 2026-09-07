@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pretty_assertions::assert_eq;
@@ -77,11 +79,13 @@ async fn catalog_and_read_bind_native_revision_and_authority() {
         .list(SkillListQuery {
             turn_id: "turn".into(),
             executor_roots: Vec::new(),
+            resolved_executor_roots: Vec::new(),
             host_snapshot: None,
             include_host_skills: true,
             include_bundled_skills: true,
             include_orchestrator_skills: false,
             mcp_resources: None,
+            executor_capability_discovery: None,
         })
         .await
         .expect("native catalog");
@@ -99,9 +103,12 @@ async fn catalog_and_read_bind_native_revision_and_authority() {
 
     let result = provider
         .read(SkillReadRequest {
+            _lifetime: PhantomData,
             authority: entry.authority.clone(),
             package: entry.id.clone(),
             resource: entry.main_prompt.clone(),
+            resolved_executor_roots: Vec::new(),
+            sandbox: None,
             host_snapshot: None,
             mcp_resources: None,
         })
@@ -128,9 +135,12 @@ async fn read_rejects_authority_rewrite_before_network_access() {
     let provider = provider(&server);
     let error = provider
         .read(SkillReadRequest {
+            _lifetime: PhantomData,
             authority: SkillAuthority::new(SkillSourceKind::Host, "executor"),
             package: SkillPackageId("demo".into()),
             resource: SkillResourceId::new("native-skill:host:demo:7:SKILL.md"),
+            resolved_executor_roots: Vec::new(),
+            sandbox: None,
             host_snapshot: None,
             mcp_resources: None,
         })
