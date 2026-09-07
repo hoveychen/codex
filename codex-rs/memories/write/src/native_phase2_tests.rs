@@ -22,6 +22,7 @@ fn client(server: &MockServer) -> NativeMemoryClient {
             endpoint: format!("{}/native/v2/", server.uri()),
             bearer_token_env_var: "unused".into(),
             background_bearer_token_env_var: Some("unused".into()),
+            installer_bearer_token_env_var: None,
             store_id: "store-1".into(),
         },
         TOKEN.into(),

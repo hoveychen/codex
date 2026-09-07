@@ -34,6 +34,7 @@ async fn records_cited_thread_ids_with_background_identity() {
         endpoint: format!("{}/native/v2/", server.uri()),
         bearer_token_env_var: "unused".into(),
         background_bearer_token_env_var: Some("unused".into()),
+        installer_bearer_token_env_var: None,
         store_id: "store-1".into(),
     };
 

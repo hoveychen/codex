@@ -46,6 +46,8 @@ pub(crate) struct ThreadExtensionDependencies {
     pub(crate) goal_service: Arc<GoalService>,
     pub(crate) environment_manager: Arc<EnvironmentManager>,
     pub(crate) executor_skill_provider: Arc<dyn codex_skills_extension::SkillProvider>,
+    pub(crate) host_skill_provider: Arc<dyn codex_skills_extension::SkillProvider>,
+    pub(crate) native_host_skill_provider: bool,
     pub(crate) git_attribution_base_url: String,
     pub(crate) http_client_factory: HttpClientFactory,
     /// Process-scoped queue shared by idle dispatch and app-server requests.
@@ -68,6 +70,8 @@ where
         goal_service,
         environment_manager,
         executor_skill_provider,
+        host_skill_provider,
+        native_host_skill_provider,
         git_attribution_base_url,
         http_client_factory,
         queue_service,
@@ -115,8 +119,12 @@ where
         .with_executor_provider(executor_skill_provider)
         .with_orchestrator_provider(Arc::new(
             codex_skills_extension::OrchestratorSkillProvider::new(),
-        ))
-        .with_host_provider(Arc::new(codex_skills_extension::HostSkillProvider::new()));
+        ));
+    let skill_providers = if native_host_skill_provider {
+        skill_providers.with_native_host_provider(host_skill_provider)
+    } else {
+        skill_providers.with_host_provider(host_skill_provider)
+    };
     codex_skills_extension::install_with_providers_and_metrics(
         &mut builder,
         skill_providers,
@@ -132,6 +140,23 @@ where
         },
     );
     Arc::new(builder.build())
+}
+
+pub(crate) fn host_skill_provider(
+    config: &Config,
+) -> Arc<dyn codex_skills_extension::SkillProvider> {
+    match config
+        .memories
+        .native_service
+        .as_ref()
+        .filter(|native| native.installer_bearer_token_env_var.is_some())
+    {
+        Some(native) => Arc::new(codex_skills_extension::NativeSkillProvider::new(
+            native.clone(),
+            config.bundled_skills_enabled(),
+        )),
+        None => Arc::new(codex_skills_extension::HostSkillProvider::new()),
+    }
 }
 
 pub(crate) fn app_server_extension_event_sink(

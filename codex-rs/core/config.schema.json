@@ -2409,6 +2409,10 @@
         "endpoint": {
           "type": "string"
         },
+        "installer_bearer_token_env_var": {
+          "default": null,
+          "type": "string"
+        },
         "store_id": {
           "type": "string"
         }

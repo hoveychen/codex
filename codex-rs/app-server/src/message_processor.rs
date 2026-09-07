@@ -340,6 +340,14 @@ impl MessageProcessor {
                         goal_service: Arc::clone(&goal_service),
                         environment_manager: Arc::clone(&environment_manager_for_extensions),
                         executor_skill_provider: Arc::clone(&executor_skill_provider),
+                        host_skill_provider: crate::extensions::host_skill_provider(
+                            config.as_ref(),
+                        ),
+                        native_host_skill_provider: config
+                            .memories
+                            .native_service
+                            .as_ref()
+                            .is_some_and(|native| native.installer_bearer_token_env_var.is_some()),
                         git_attribution_base_url: config.chatgpt_base_url.clone(),
                         http_client_factory: config.http_client_factory(),
                         queue_service: queue_service.clone(),

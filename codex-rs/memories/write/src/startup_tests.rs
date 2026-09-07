@@ -88,6 +88,7 @@ async fn native_service_blocks_local_startup_before_seeding() -> anyhow::Result<
                 endpoint: "http://127.0.0.1:1/native/v2/".into(),
                 bearer_token_env_var: "UNUSED_NATIVE_STARTUP_TOKEN".into(),
                 background_bearer_token_env_var: None,
+                installer_bearer_token_env_var: None,
                 store_id: "unavailable".into(),
             });
         })
@@ -211,6 +212,7 @@ async fn native_pipeline_commits_both_stages_without_local_memory_root() -> anyh
             endpoint: format!("{}/native/v2/", native.uri()),
             bearer_token_env_var: "unused".into(),
             background_bearer_token_env_var: Some("unused".into()),
+            installer_bearer_token_env_var: None,
             store_id: "test-store".into(),
         },
         "background-native-token-01234567890123456789".into(),

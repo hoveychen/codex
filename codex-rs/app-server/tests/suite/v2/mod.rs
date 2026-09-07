@@ -64,6 +64,7 @@ mod model_list;
 mod model_provider_capabilities_read;
 mod multi_agent_v2_developer_instructions;
 mod native_memory;
+mod native_skills;
 mod otel;
 mod output_schema;
 mod permission_profile_list;

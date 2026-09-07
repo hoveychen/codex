@@ -295,6 +295,8 @@ pub struct NativeMemoryServiceConfig {
     pub bearer_token_env_var: String,
     #[serde(default)]
     pub background_bearer_token_env_var: Option<String>,
+    #[serde(default)]
+    pub installer_bearer_token_env_var: Option<String>,
     pub store_id: String,
 }
 

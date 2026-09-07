@@ -59,6 +59,55 @@ const SKILLS_DIR_NAME: &str = "skills";
 const SYSTEM_SKILLS_MARKER_FILENAME: &str = ".codex-system-skills.marker";
 const SYSTEM_SKILLS_MARKER_SALT: &str = "v1";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedSkillFile {
+    pub path: String,
+    pub contents: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedSkillPackage {
+    pub package_id: String,
+    pub files: Vec<EmbeddedSkillFile>,
+}
+
+pub fn embedded_system_skill_packages() -> Vec<EmbeddedSkillPackage> {
+    let mut packages = Vec::new();
+    for directory in SYSTEM_SKILLS_DIR.dirs() {
+        let Some(package_id) = directory.path().file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        collect_embedded_files(directory, directory.path(), &mut files);
+        files.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        packages.push(EmbeddedSkillPackage {
+            package_id: package_id.to_string(),
+            files,
+        });
+    }
+    packages.sort_unstable_by(|left, right| left.package_id.cmp(&right.package_id));
+    packages
+}
+
+fn collect_embedded_files(
+    directory: &Dir<'_>,
+    package_root: &std::path::Path,
+    files: &mut Vec<EmbeddedSkillFile>,
+) {
+    for file in directory.files() {
+        let Ok(path) = file.path().strip_prefix(package_root) else {
+            continue;
+        };
+        files.push(EmbeddedSkillFile {
+            path: path.to_string_lossy().replace('\\', "/"),
+            contents: file.contents().to_vec(),
+        });
+    }
+    for child in directory.dirs() {
+        collect_embedded_files(child, package_root, files);
+    }
+}
+
 /// Returns the on-disk cache location for embedded system skills from an absolute CODEX_HOME.
 pub fn system_cache_root_dir(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
     codex_home
@@ -107,7 +156,7 @@ fn read_marker(path: &AbsolutePathBuf) -> Result<String, SystemSkillsError> {
         .to_string())
 }
 
-fn embedded_system_skills_fingerprint() -> String {
+pub fn embedded_system_skills_fingerprint() -> String {
     let mut items = Vec::new();
     collect_fingerprint_items(&SYSTEM_SKILLS_DIR, &mut items);
     items.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -210,5 +259,19 @@ mod tests {
                 .binary_search_by(|probe| probe.as_str().cmp("skill-creator/scripts/init_skill.py"))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn embedded_packages_have_relative_skill_manifests() {
+        let packages = super::embedded_system_skill_packages();
+        assert!(!packages.is_empty());
+        assert!(packages.iter().all(|package| {
+            package.files.iter().any(|file| file.path == "SKILL.md")
+                && package.files.iter().all(|file| {
+                    !file.path.is_empty()
+                        && !file.path.starts_with('/')
+                        && !file.path.split('/').any(|part| part == "..")
+                })
+        }));
     }
 }

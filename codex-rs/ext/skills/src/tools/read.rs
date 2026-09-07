@@ -81,6 +81,7 @@ impl<'call> ToolExecutor<ToolCall<'call>> for ReadTool {
 
             let mut selected_skill = None;
             for selector in [
+                super::SkillToolAuthoritySelector::Host,
                 super::SkillToolAuthoritySelector::Orchestrator,
                 super::SkillToolAuthoritySelector::Executor,
             ] {

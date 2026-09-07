@@ -644,6 +644,37 @@ impl CatalogRequestProcessor {
             name,
             enabled,
         } = params;
+        if let Some(native) = self
+            .config
+            .memories
+            .native_service
+            .as_ref()
+            .filter(|native| native.installer_bearer_token_env_var.is_some())
+        {
+            let package_id = match (&path, &name) {
+                (None, Some(name)) if !name.trim().is_empty() => name.clone(),
+                (Some(path), None) => {
+                    codex_skills_extension::NativeSkillProvider::package_id_from_resource(
+                        &path.to_string_lossy(),
+                    )
+                    .map_err(|err| invalid_params(err.message))?
+                }
+                _ => {
+                    return Err(invalid_params(
+                        "skills/config/write requires exactly one of path or name",
+                    ));
+                }
+            };
+            codex_skills_extension::NativeSkillProvider::new(
+                native.clone(),
+                self.config.bundled_skills_enabled(),
+            )
+            .set_enabled(&package_id, enabled)
+            .await
+            .map_err(|err| {
+                internal_error(format!("failed to update native skill settings: {err}"))
+            })?;
+        }
         let edit = match (path, name) {
             (Some(path), None) => ConfigEdit::SetSkillConfig {
                 path: path.into_path_buf(),
