@@ -19,6 +19,7 @@ pub use memories::Phase2JobClaimOutcome;
 pub use memories::Stage1JobClaim;
 pub use memories::Stage1JobClaimOutcome;
 pub use memories::Stage1Output;
+pub use memories::Stage1StartupCandidateParams;
 pub use memories::Stage1StartupClaimParams;
 pub use project::CreatedProject;
 pub use project::Project;

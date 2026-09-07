@@ -16,6 +16,7 @@ use codex_otel::MetricsClient;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 use crate::local::LocalMemoriesBackend;
+use crate::native::NativeMemoriesBackend;
 use crate::prompts::build_memory_tool_developer_instructions;
 use crate::tools;
 
@@ -33,6 +34,7 @@ impl MemoriesExtension {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MemoriesExtensionConfig {
+    pub(crate) native: Option<NativeMemoriesBackend>,
     pub(crate) enabled: bool,
     pub(crate) dedicated_tools: bool,
     pub(crate) codex_home: AbsolutePathBuf,
@@ -41,6 +43,11 @@ pub(crate) struct MemoriesExtensionConfig {
 impl MemoriesExtensionConfig {
     fn from_config(config: &Config) -> Self {
         Self {
+            native: config
+                .memories
+                .native_service
+                .as_ref()
+                .map(NativeMemoriesBackend::from_config),
             enabled: config.features.enabled(Feature::MemoryTool) && config.memories.use_memories,
             dedicated_tools: config.memories.dedicated_tools,
             codex_home: config.codex_home.clone(),
@@ -62,7 +69,7 @@ impl ContextContributor for MemoriesExtension {
                 return Vec::new();
             }
 
-            build_memory_tool_developer_instructions(&config.codex_home)
+            build_memory_tool_developer_instructions(&config.codex_home, config.native.as_ref())
                 .await
                 .map(|instructions| {
                     PromptFragment::developer_policy(
@@ -116,6 +123,9 @@ impl ToolContributor for MemoriesExtension {
             return Vec::new();
         }
 
+        if let Some(native) = &config.native {
+            return tools::memory_tools(native.clone(), self.metrics_client.clone());
+        }
         tools::memory_tools(
             LocalMemoriesBackend::from_codex_home(&config.codex_home),
             self.metrics_client.clone(),

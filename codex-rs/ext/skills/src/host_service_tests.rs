@@ -207,6 +207,21 @@ async fn skills_for_config_reuses_cache_for_same_effective_config() {
     assert_eq!(outcome2.skills, outcome1.skills);
 }
 
+#[test]
+fn native_system_skills_storage_never_writes_local_system_cache() {
+    let codex_home = tempfile::tempdir().expect("tempdir");
+    let system_skills_dir = codex_home.path().join("skills/.system");
+
+    let _service = HostSkillsService::new_with_system_skills_storage(
+        codex_home.path().abs(),
+        /*bundled_skills_enabled*/ true,
+        /*restriction_product*/ None,
+        SystemSkillsStorage::Native,
+    );
+
+    assert!(!system_skills_dir.exists());
+}
+
 #[tokio::test]
 async fn skills_for_config_bounds_plugin_generations_and_preserves_live_snapshots() {
     let codex_home = tempfile::tempdir().expect("tempdir");

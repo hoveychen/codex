@@ -286,10 +286,25 @@ pub struct ToolSuggestConfig {
     pub disabled_tools: Vec<ToolSuggestDisabledTool>,
 }
 
+/// Trusted native memory service selected by the harness owner.
+/// Credentials are read from the named environment variable, never tool arguments.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NativeMemoryServiceConfig {
+    pub endpoint: String,
+    pub bearer_token_env_var: String,
+    #[serde(default)]
+    pub background_bearer_token_env_var: Option<String>,
+    #[serde(default)]
+    pub installer_bearer_token_env_var: Option<String>,
+    pub store_id: String,
+}
+
 /// Memories settings loaded from config.toml.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MemoriesToml {
+    pub native_service: Option<NativeMemoryServiceConfig>,
     /// When `true`, external context sources mark the thread `memory_mode` as `"polluted"`.
     #[serde(alias = "no_memories_if_mcp_or_web_search")]
     pub disable_on_external_context: Option<bool>,
@@ -323,6 +338,7 @@ pub struct MemoriesToml {
 /// Effective memories settings after defaults are applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemoriesConfig {
+    pub native_service: Option<NativeMemoryServiceConfig>,
     pub disable_on_external_context: bool,
     pub generate_memories: bool,
     pub use_memories: bool,
@@ -340,6 +356,7 @@ pub struct MemoriesConfig {
 impl Default for MemoriesConfig {
     fn default() -> Self {
         Self {
+            native_service: None,
             disable_on_external_context: false,
             generate_memories: true,
             use_memories: true,
@@ -360,6 +377,7 @@ impl From<MemoriesToml> for MemoriesConfig {
     fn from(toml: MemoriesToml) -> Self {
         let defaults = Self::default();
         Self {
+            native_service: toml.native_service,
             disable_on_external_context: toml
                 .disable_on_external_context
                 .unwrap_or(defaults.disable_on_external_context),

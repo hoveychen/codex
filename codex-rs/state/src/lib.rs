@@ -54,6 +54,7 @@ pub use model::SortKey;
 pub use model::Stage1JobClaim;
 pub use model::Stage1JobClaimOutcome;
 pub use model::Stage1Output;
+pub use model::Stage1StartupCandidateParams;
 pub use model::Stage1StartupClaimParams;
 pub use model::ThreadArtifact;
 pub use model::ThreadArtifactAttachmentOutcome;

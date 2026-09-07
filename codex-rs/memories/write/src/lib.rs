@@ -8,6 +8,8 @@ mod control;
 mod extensions;
 mod guard;
 mod metrics;
+mod native;
+mod native_phase2;
 mod phase1;
 mod phase2;
 mod prompts;
@@ -22,6 +24,7 @@ use std::path::PathBuf;
 
 pub use control::clear_memory_roots_contents;
 pub use extensions::prune_old_extension_resources;
+pub use native::clear_native_memory;
 pub use prompts::build_consolidation_prompt;
 pub use prompts::build_stage_one_input_message;
 pub use start::start_memories_startup_task;

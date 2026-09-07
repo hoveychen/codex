@@ -1,11 +1,14 @@
 use crate::extensions::seed_extension_instructions;
 use crate::memory_root;
+use crate::native::NativeMemoryClient;
+use crate::native_phase2;
 use crate::phase1;
 use crate::phase2;
 use crate::runtime::MemoryStartupContext;
 use crate::start_memories_startup_task;
 use crate::storage::rebuild_raw_memories_file_from_memories;
 use crate::storage::sync_rollout_summaries_from_memories;
+use base64::Engine;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::MemoriesConfig;
 use codex_features::Feature;
@@ -43,6 +46,7 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 #[cfg(unix)]
 use core_test_support::responses::mount_sse_once_match;
+use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 #[cfg(unix)]
 use core_test_support::responses::sse_failed;
@@ -57,6 +61,184 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::time::Duration;
 use tokio::time::Instant;
+use wiremock::Mock;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::body_partial_json;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
+
+#[tokio::test]
+async fn native_service_blocks_local_startup_before_seeding() -> anyhow::Result<()> {
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let memory_root = home.path().join("memories");
+    let test = test_codex()
+        .with_home(home)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MemoryTool)
+                .expect("enable memory tools");
+            config
+                .features
+                .enable(Feature::Sqlite)
+                .expect("enable state db");
+            config.memories.generate_memories = true;
+            config.memories.native_service = Some(codex_config::types::NativeMemoryServiceConfig {
+                endpoint: "http://127.0.0.1:1/native/v2/".into(),
+                bearer_token_env_var: "UNUSED_NATIVE_STARTUP_TOKEN".into(),
+                background_bearer_token_env_var: None,
+                installer_bearer_token_env_var: None,
+                store_id: "unavailable".into(),
+            });
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    trigger_memories_startup(&test).await;
+    shutdown_test_codex(&test).await?;
+    assert!(!memory_root.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_pipeline_commits_both_stages_without_local_memory_root() -> anyhow::Result<()> {
+    let model = start_mock_server().await;
+    let native = wiremock::MockServer::start().await;
+    let home = Arc::new(TempDir::new()?);
+    let test = build_test_codex(&model, Arc::clone(&home)).await?;
+    let provider = Arc::new(MockMemoryModelProvider::new(
+        test.config.model_provider.clone(),
+        Some(test.thread_manager.auth_manager()),
+    ));
+    let db = test
+        .codex
+        .state_db()
+        .ok_or_else(|| anyhow::anyhow!("state db should be enabled"))?;
+    let thread_id = seed_stage1_candidate(
+        db.as_ref(),
+        home.path(),
+        chrono::Utc::now() - chrono::Duration::hours(2),
+        "native-pipeline",
+    )
+    .await?;
+    let responses = mount_sse_sequence(
+        &model,
+        vec![
+            sse(vec![
+                ev_response_created("native-phase1"),
+                ev_assistant_message(
+                    "native-phase1-message",
+                    r#"{"raw_memory":"raw native","rollout_summary":"summary native","rollout_slug":"native-pipeline"}"#,
+                ),
+                ev_completed("native-phase1"),
+            ]),
+            sse(vec![
+                ev_response_created("native-phase2"),
+                ev_assistant_message(
+                    "native-phase2-message",
+                    r#"{"memory":"canonical memory","summary":"v1\ncanonical summary"}"#,
+                ),
+                ev_completed("native-phase2"),
+            ]),
+        ],
+    )
+    .await;
+    let job_id = thread_id.to_string();
+    let selected_revisions = std::collections::BTreeMap::from([
+        (format!("memory.stage1/raw/{job_id}.md"), 1),
+        (format!("memory.stage1/summary/{job_id}.md"), 1),
+    ]);
+    for (operation, response) in [
+        (
+            "memory.stage1.enqueue",
+            serde_json::json!({"status":"committed","jobs":[{"job_id":job_id,"kind":"stage1","revision":1,"status":"queued","input_version":"server-version","input_watermark":1,"memory_generation":0}]}),
+        ),
+        (
+            "memory.job.claim",
+            serde_json::json!({"status":"committed","jobs":[{"job_id":job_id,"kind":"stage1","revision":2,"status":"leased","lease_token":"stage1-lease","memory_generation":0}]}),
+        ),
+        (
+            "memory.stage1.commit",
+            serde_json::json!({"status":"committed","jobs":[{"job_id":job_id,"kind":"stage1","revision":3,"status":"succeeded","memory_generation":1},{"job_id":"global","kind":"phase2","revision":1,"status":"queued","memory_generation":0}]}),
+        ),
+        (
+            "memory.projection",
+            serde_json::json!({"commit_sequence":4,"memory_generation":1,"jobs":[{"job_id":"global","kind":"phase2","revision":1,"status":"queued","memory_generation":0}]}),
+        ),
+        (
+            "memory.phase2.begin",
+            serde_json::json!({"status":"committed","jobs":[{"job_id":"global","kind":"phase2","revision":2,"status":"leased","lease_token":"phase2-lease","transaction_id":"phase2-transaction","memory_generation":1,"selected_revisions":selected_revisions}]}),
+        ),
+        (
+            "memory.phase2.commit",
+            serde_json::json!({"status":"committed"}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!("/native/v2/{operation}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&native)
+            .await;
+    }
+    for (key, content) in [
+        (format!("raw/{job_id}.md"), "raw native"),
+        (format!("summary/{job_id}.md"), "summary native"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/native/v2/memory.resource.read"))
+            .and(body_partial_json(serde_json::json!({
+                "domain": "memory.stage1",
+                "key": key,
+                "revision": 1
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "domain": "memory.stage1",
+                "key": key,
+                "revision": 1,
+                "content_base64": base64::engine::general_purpose::STANDARD.encode(content)
+            })))
+            .with_priority(1)
+            .mount(&native)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/native/v2/memory.resource.read"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(10)
+        .mount(&native)
+        .await;
+    let client = NativeMemoryClient::new(
+        &codex_config::types::NativeMemoryServiceConfig {
+            endpoint: format!("{}/native/v2/", native.uri()),
+            bearer_token_env_var: "unused".into(),
+            background_bearer_token_env_var: Some("unused".into()),
+            installer_bearer_token_env_var: None,
+            store_id: "test-store".into(),
+        },
+        "background-native-token-01234567890123456789".into(),
+    )?;
+    let (context, config) = memory_startup_context_with_provider(&test, provider).await;
+    let local_memory_root = memory_root(&config.codex_home);
+    phase1::run_native(Arc::clone(&context), Arc::clone(&config), client.clone()).await;
+    native_phase2::run(context, config, client).await;
+
+    let model_requests = wait_for_request(&responses, /*expected_count*/ 2).await;
+    assert_eq!(model_requests.len(), 2);
+    let native_requests = native.received_requests().await.expect("native requests");
+    assert!(
+        native_requests
+            .iter()
+            .any(|request| request.url.path().ends_with("memory.stage1.commit"))
+    );
+    assert!(
+        native_requests
+            .iter()
+            .any(|request| request.url.path().ends_with("memory.phase2.commit"))
+    );
+    assert!(!local_memory_root.exists());
+    shutdown_test_codex(&test).await?;
+    Ok(())
+}
 
 #[tokio::test]
 async fn memories_startup_creates_memory_root() -> anyhow::Result<()> {

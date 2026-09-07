@@ -77,6 +77,7 @@ where
         let args: AddAdHocNoteArgs = parse_args(&call)?;
         let response = backend
             .add_ad_hoc_note(AddAdHocMemoryNoteRequest {
+                call_id: call.call_id.clone(),
                 filename: args.filename,
                 note: args.note,
             })

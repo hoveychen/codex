@@ -71,6 +71,7 @@ impl fmt::Debug for SkillProviderSource {
 #[derive(Clone, Default, Debug)]
 pub struct SkillProviders {
     sources: Vec<SkillProviderSource>,
+    native_host_tools: bool,
 }
 
 impl SkillProviders {
@@ -86,6 +87,13 @@ impl SkillProviders {
     pub fn with_host_provider(mut self, provider: Arc<dyn SkillProvider>) -> Self {
         self.sources
             .push(SkillProviderSource::host("host", provider));
+        self
+    }
+
+    pub fn with_native_host_provider(mut self, provider: Arc<dyn SkillProvider>) -> Self {
+        self.native_host_tools = true;
+        self.sources
+            .push(SkillProviderSource::host("native host", provider));
         self
     }
 
@@ -111,6 +119,10 @@ impl SkillProviders {
         self.sources
             .iter()
             .any(|source| source.kind == SkillSourceKind::Host)
+    }
+
+    pub(crate) fn has_native_host_tools(&self) -> bool {
+        self.native_host_tools
     }
 
     pub(crate) async fn list_for_turn(&self, query: SkillListQuery) -> SkillCatalog {

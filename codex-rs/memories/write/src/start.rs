@@ -3,6 +3,8 @@ use crate::extensions::seed_extension_instructions;
 use crate::guard;
 use crate::memory_root;
 use crate::metrics::MEMORY_STARTUP;
+use crate::native::NativeMemoryClient;
+use crate::native_phase2;
 use crate::phase1;
 use crate::phase2;
 use crate::runtime::MemoryStartupContext;
@@ -52,18 +54,43 @@ pub fn start_memories_startup_task(
     }
 
     tokio::spawn(async move {
-        let root = memory_root(&config.codex_home);
-        if let Err(err) = ensure_layout(&root).await {
-            warn!("failed preparing memories root: {err}");
-            return;
-        }
-        if let Err(err) = seed_extension_instructions(&root).await {
-            warn!("failed seeding memory extension instructions: {err}");
-        }
+        let native = if let Some(native_config) = config.memories.native_service.as_ref() {
+            let client = match NativeMemoryClient::from_config(native_config) {
+                Ok(client) => client,
+                Err(err) => {
+                    warn!("native memories startup configuration failed closed: {err}");
+                    return;
+                }
+            };
+            if let Err(err) = client.check_capabilities().await {
+                warn!("native memories startup handshake failed closed: {err}");
+                return;
+            }
+            let retention_limit =
+                u32::try_from(crate::stage_one::PRUNE_BATCH_SIZE).unwrap_or(u32::MAX);
+            if let Err(err) = client
+                .retain(config.memories.max_unused_days, retention_limit)
+                .await
+            {
+                warn!("native memories retention failed closed: {err}");
+                return;
+            }
+            Some(client)
+        } else {
+            let root = memory_root(&config.codex_home);
+            if let Err(err) = ensure_layout(&root).await {
+                warn!("failed preparing memories root: {err}");
+                return;
+            }
+            if let Err(err) = seed_extension_instructions(&root).await {
+                warn!("failed seeding memory extension instructions: {err}");
+            }
 
-        // Clean memories to make preserve DB size. This does not consume tokens so can be
-        // done before the quota check.
-        phase1::prune(context.as_ref(), &config).await;
+            // Clean memories to preserve DB size. This does not consume tokens so can be
+            // done before the quota check.
+            phase1::prune(context.as_ref(), &config).await;
+            None
+        };
 
         if !guard::rate_limits_ok(&auth_manager, &config).await {
             context.counter(
@@ -75,6 +102,11 @@ pub fn start_memories_startup_task(
         }
 
         // Run phase 1.
+        if let Some(client) = native {
+            phase1::run_native(Arc::clone(&context), Arc::clone(&config), client.clone()).await;
+            native_phase2::run(context, config, client).await;
+            return;
+        }
         phase1::run(Arc::clone(&context), Arc::clone(&config)).await;
         // Run phase 2.
         phase2::run(context, config, parent_permission_profile).await;

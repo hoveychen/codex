@@ -453,10 +453,22 @@ impl ThreadManager {
         let codex_home = config.codex_home.clone();
         let restriction_product = session_source.restriction_product();
         let (thread_created_tx, _) = broadcast::channel(THREAD_CREATED_CHANNEL_CAPACITY);
-        let skills_service = Arc::new(HostSkillsService::new_with_restriction_product(
+        let system_skills_storage = if config
+            .memories
+            .native_service
+            .as_ref()
+            .and_then(|native| native.installer_bearer_token_env_var.as_ref())
+            .is_some()
+        {
+            codex_skills_extension::SystemSkillsStorage::Native
+        } else {
+            codex_skills_extension::SystemSkillsStorage::Local
+        };
+        let skills_service = Arc::new(HostSkillsService::new_with_system_skills_storage(
             codex_home.clone(),
             config.bundled_skills_enabled(),
             restriction_product,
+            system_skills_storage,
         ));
         let plugins_manager = Arc::new(PluginsManager::new_with_options(
             codex_home.to_path_buf(),

@@ -370,7 +370,8 @@ impl ExternalAgentConfigRequestProcessor {
                 return false;
             }
         };
-        config.features.enabled(Feature::ExternalAgentMemoryImport)
+        config.memories.native_service.is_none()
+            && config.features.enabled(Feature::ExternalAgentMemoryImport)
     }
 
     pub(crate) async fn read_import_histories(

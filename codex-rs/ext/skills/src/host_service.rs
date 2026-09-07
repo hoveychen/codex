@@ -83,11 +83,18 @@ impl HostSkillsLoadInput {
 pub struct HostSkillsService {
     codex_home: AbsolutePathBuf,
     restriction_product: Option<Product>,
+    system_skills_storage: SystemSkillsStorage,
     extra_roots: RwLock<Vec<AbsolutePathBuf>>,
     cache_by_cwd: RwLock<HashMap<AbsolutePathBuf, HostSkillsSnapshot>>,
     cache_by_config: RwLock<VecDeque<ConfigSkillsCacheEntry>>,
     // Shared across cwds so root scheduling cannot multiply per-root I/O fanout.
     root_scan_slots: Arc<Semaphore>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemSkillsStorage {
+    Local,
+    Native,
 }
 
 pub(crate) type RequestSkillRootSnapshots =
@@ -127,9 +134,24 @@ impl HostSkillsService {
         bundled_skills_enabled: bool,
         restriction_product: Option<Product>,
     ) -> Self {
+        Self::new_with_system_skills_storage(
+            codex_home,
+            bundled_skills_enabled,
+            restriction_product,
+            SystemSkillsStorage::Local,
+        )
+    }
+
+    pub fn new_with_system_skills_storage(
+        codex_home: AbsolutePathBuf,
+        bundled_skills_enabled: bool,
+        restriction_product: Option<Product>,
+        system_skills_storage: SystemSkillsStorage,
+    ) -> Self {
         let service = Self {
             codex_home,
             restriction_product,
+            system_skills_storage,
             extra_roots: RwLock::new(Vec::new()),
             cache_by_cwd: RwLock::new(HashMap::new()),
             cache_by_config: RwLock::new(VecDeque::new()),
@@ -410,6 +432,9 @@ impl HostSkillsService {
     }
 
     fn ensure_system_skills_installed(&self) {
+        if self.system_skills_storage == SystemSkillsStorage::Native {
+            return;
+        }
         if let Err(err) = install_system_skills(&self.codex_home) {
             tracing::error!("failed to install system skills: {err}");
         }

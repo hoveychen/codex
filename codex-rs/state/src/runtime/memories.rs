@@ -6,6 +6,7 @@ use crate::model::Phase2JobClaimOutcome;
 use crate::model::Stage1JobClaim;
 use crate::model::Stage1JobClaimOutcome;
 use crate::model::Stage1Output;
+use crate::model::Stage1StartupCandidateParams;
 use crate::model::Stage1StartupClaimParams;
 use crate::model::ThreadRow;
 use chrono::DateTime;
@@ -162,12 +163,70 @@ WHERE kind = ? AND job_key = ?
             return Ok(Vec::new());
         }
 
+        let items = self
+            .list_stage1_candidates_for_startup(
+                current_thread_id,
+                Stage1StartupCandidateParams {
+                    scan_limit,
+                    max_age_days,
+                    min_rollout_idle_hours,
+                    allowed_sources,
+                },
+            )
+            .await?;
         let worker_id = current_thread_id;
-        let current_thread_id = worker_id.to_string();
+
+        let mut claimed = Vec::new();
+        for item in items {
+            if claimed.len() >= max_claimed {
+                break;
+            }
+            if !self
+                .stage1_source_needs_update(item.id, item.updated_at.timestamp())
+                .await?
+            {
+                continue;
+            }
+
+            if let Stage1JobClaimOutcome::Claimed { ownership_token } = self
+                .try_claim_stage1_job(
+                    item.id,
+                    worker_id,
+                    item.updated_at.timestamp(),
+                    lease_seconds,
+                    max_claimed,
+                )
+                .await?
+            {
+                claimed.push(Stage1JobClaim {
+                    thread: item,
+                    ownership_token,
+                });
+            }
+        }
+
+        Ok(claimed)
+    }
+
+    /// Returns eligible rollout metadata without mutating memory jobs or outputs.
+    pub async fn list_stage1_candidates_for_startup(
+        &self,
+        current_thread_id: ThreadId,
+        params: Stage1StartupCandidateParams<'_>,
+    ) -> anyhow::Result<Vec<ThreadMetadata>> {
+        let Stage1StartupCandidateParams {
+            scan_limit,
+            max_age_days,
+            min_rollout_idle_hours,
+            allowed_sources,
+        } = params;
+        if scan_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let current_thread_id = current_thread_id.to_string();
         let max_age_cutoff = (Utc::now() - Duration::days(max_age_days.max(0))).timestamp_millis();
         let idle_cutoff =
             (Utc::now() - Duration::hours(min_rollout_idle_hours.max(0))).timestamp_millis();
-
         let mut builder = QueryBuilder::<Sqlite>::new(
             r#"
 SELECT
@@ -251,44 +310,13 @@ FROM threads
         builder.push(" ORDER BY threads.updated_at_ms DESC LIMIT ");
         builder.push_bind(scan_limit_i64);
 
-        let items = builder
+        builder
             .build()
             .fetch_all(self.state_pool.as_ref())
             .await?
             .into_iter()
             .map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut claimed = Vec::new();
-        for item in items {
-            if claimed.len() >= max_claimed {
-                break;
-            }
-            if !self
-                .stage1_source_needs_update(item.id, item.updated_at.timestamp())
-                .await?
-            {
-                continue;
-            }
-
-            if let Stage1JobClaimOutcome::Claimed { ownership_token } = self
-                .try_claim_stage1_job(
-                    item.id,
-                    worker_id,
-                    item.updated_at.timestamp(),
-                    lease_seconds,
-                    max_claimed,
-                )
-                .await?
-            {
-                claimed.push(Stage1JobClaim {
-                    thread: item,
-                    ownership_token,
-                });
-            }
-        }
-
-        Ok(claimed)
+            .collect::<Result<Vec<_>, _>>()
     }
 
     pub(super) async fn delete_thread_memory(&self, thread_id: ThreadId) -> anyhow::Result<()> {
@@ -1707,6 +1735,7 @@ mod tests {
     use super::test_support::unique_temp_dir;
     use crate::model::Phase2JobClaimOutcome;
     use crate::model::Stage1JobClaimOutcome;
+    use crate::model::Stage1StartupCandidateParams;
     use crate::model::Stage1StartupClaimParams;
     use chrono::Duration;
     use chrono::Utc;
@@ -2096,6 +2125,74 @@ mod tests {
 
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].thread.id, eligible_idle_thread_id);
+
+        let _ = tokio::fs::remove_dir_all(codex_home).await;
+    }
+
+    #[tokio::test]
+    async fn list_stage1_candidates_for_startup_does_not_write_memory_state() {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
+            "test-provider".to_string(),
+        )
+        .await
+        .expect("initialize runtime");
+        let now = Utc::now();
+        let current_thread_id =
+            ThreadId::from_string(&Uuid::new_v4().to_string()).expect("current thread id");
+        let candidate_thread_id =
+            ThreadId::from_string(&Uuid::new_v4().to_string()).expect("candidate thread id");
+        let mut current =
+            test_thread_metadata(&codex_home, current_thread_id, codex_home.join("current"));
+        current.created_at = now;
+        current.updated_at = now;
+        runtime
+            .upsert_thread(&current)
+            .await
+            .expect("upsert current");
+        let candidate_at = now - Duration::hours(13);
+        let mut candidate = test_thread_metadata(
+            &codex_home,
+            candidate_thread_id,
+            codex_home.join("candidate"),
+        );
+        candidate.created_at = candidate_at;
+        candidate.updated_at = candidate_at;
+        runtime
+            .upsert_thread(&candidate)
+            .await
+            .expect("upsert candidate");
+        let allowed_sources = vec!["cli".to_string()];
+
+        let candidates = runtime
+            .memories()
+            .list_stage1_candidates_for_startup(
+                current_thread_id,
+                Stage1StartupCandidateParams {
+                    scan_limit: 10,
+                    max_age_days: 30,
+                    min_rollout_idle_hours: 12,
+                    allowed_sources: allowed_sources.as_slice(),
+                },
+            )
+            .await
+            .expect("list candidates");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, candidate_thread_id);
+        let jobs = sqlx::query("SELECT COUNT(*) AS count FROM jobs")
+            .fetch_one(memory_pool(&runtime))
+            .await
+            .expect("count jobs")
+            .try_get::<i64, _>("count")
+            .expect("job count");
+        let outputs = sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs")
+            .fetch_one(memory_pool(&runtime))
+            .await
+            .expect("count outputs")
+            .try_get::<i64, _>("count")
+            .expect("output count");
+        assert_eq!((jobs, outputs), (0, 0));
 
         let _ = tokio::fs::remove_dir_all(codex_home).await;
     }

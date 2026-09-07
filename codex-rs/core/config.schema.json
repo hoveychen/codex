@@ -2125,6 +2125,9 @@
           "format": "int64",
           "type": "integer"
         },
+        "native_service": {
+          "$ref": "#/definitions/NativeMemoryServiceConfig"
+        },
         "use_memories": {
           "description": "When `false`, skip injecting memory usage instructions into developer prompts.",
           "type": "boolean"
@@ -2390,6 +2393,35 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "NativeMemoryServiceConfig": {
+      "additionalProperties": false,
+      "description": "Trusted native memory service selected by the harness owner. Credentials are read from the named environment variable, never tool arguments.",
+      "properties": {
+        "background_bearer_token_env_var": {
+          "default": null,
+          "type": "string"
+        },
+        "bearer_token_env_var": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "installer_bearer_token_env_var": {
+          "default": null,
+          "type": "string"
+        },
+        "store_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bearer_token_env_var",
+        "endpoint",
+        "store_id"
+      ],
       "type": "object"
     },
     "NetworkDomainPermissionToml": {

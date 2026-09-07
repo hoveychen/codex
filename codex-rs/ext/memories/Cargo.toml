@@ -13,6 +13,8 @@ doctest = false
 workspace = true
 
 [dependencies]
+codex-config = { workspace = true }
+reqwest = { workspace = true }
 codex-core = { workspace = true }
 codex-extension-api = { workspace = true }
 codex-features = { workspace = true }
@@ -28,6 +30,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+wiremock = { workspace = true }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs", "macros"] }

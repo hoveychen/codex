@@ -337,6 +337,12 @@ enabled = false
                         goal_service: Arc::new(codex_goal_extension::GoalService::new()),
                         environment_manager: Arc::clone(&environment_manager),
                         executor_skill_provider: Arc::clone(&executor_skill_provider),
+                        host_skill_provider: crate::extensions::host_skill_provider(&good_config),
+                        native_host_skill_provider: good_config
+                            .memories
+                            .native_service
+                            .as_ref()
+                            .is_some_and(|native| native.installer_bearer_token_env_var.is_some()),
                         git_attribution_base_url: good_config.chatgpt_base_url.clone(),
                         http_client_factory: good_config.http_client_factory(),
                         queue_service: None,
