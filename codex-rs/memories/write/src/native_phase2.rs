@@ -115,6 +115,7 @@ async fn consolidate(
     }];
     prompt.base_instructions = BaseInstructions {
         text: SYSTEM_PROMPT.into(),
+        provenance: None,
     };
     prompt.output_schema = Some(json!({
         "type": "object",
